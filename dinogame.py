@@ -2,6 +2,8 @@ import pygame
 import re
 import random
 
+import db_utils
+
 pygame.init()
 pygame.font.init()
 
@@ -287,39 +289,41 @@ class GAMEMANAGEMENT:
     max_score = 0
     stepS = 0
     stepL_LIMIT = 5
+    user = None # 로그인한 사용자 {'user_id', 'username'}, 로그인 전에는 None
+
+    ID_PATTERN = r"^[a-zA-Z0-9_]+$"
+    PASS_PATTERN = r"^[a-zA-Z0-9!@#]+$"
 
     def signup(self, inputid, inputpass):
-        id_pattern = r"^[a-zA-Z0-9_]+$"
-        id_regexp = False # 정규표현식을 통과하였는가?
-        if re.fullmatch(id_pattern, inputid): # id 정규표현식
-            id_regexp = True
-
-        # id 중복 check
-        id_Checked = False  # 아이디 중복을 통과하였는가?
-
-        # pass 정규표현식
-        pass_pattern = r"^[a-zA-Z0-9!@#]+$"
-        pass_regexp = False
-        if re.fullmatch(pass_pattern, inputpass):
-            pass_regexp = True
-        if id_regexp and pass_regexp : # and id_Checked
-            return True
-        else:
+        # 1) 정규표현식으로 형식 검사 2) DB에 해시한 비밀번호로 저장 (아이디 중복은 DB에서 확인)
+        if not (re.fullmatch(self.ID_PATTERN, inputid) and re.fullmatch(self.PASS_PATTERN, inputpass)):
             return False
-
+        ok, message = db_utils.register_user(inputid, inputpass)
+        print(message)
+        return ok
 
     def login(self, inputid, inputpass):
-        pattern = r"^[a-zA-Z0-9_]+$"
-        regexp = False  # 정규표현식을 통과하였는가?
-        if re.fullmatch(pattern, inputid):
-            regexp = True
-        # id 찾기 및 찾은 id랑 pass 맞는 지 확인후
-
-
-        if regexp:
-            return True
-        else:
+        # 예전에는 정규표현식만 통과하면 로그인 성공으로 처리했다 → DB의 해시 비밀번호와 비교
+        if not re.fullmatch(self.ID_PATTERN, inputid):
             return False
+        ok, result = db_utils.login_user(inputid, inputpass)
+        if not ok:
+            print(result)
+            return False
+        self.user = result
+        self.max_score = db_utils.get_user_high_score(result['user_id']) or 0
+        return True
+
+    def logout(self):
+        self.user = None
+        self.max_score = 0
+
+    def save_score(self, score):
+        # 로그인한 경우에만 기록을 남긴다. DB 오류가 나도 게임은 계속된다
+        if self.user and score > 0:
+            ok, message = db_utils.save_score(self.user['user_id'], score)
+            if not ok:
+                print(message)
 
     def score_up(self):
         self.stepS += 1
@@ -339,10 +343,11 @@ class GAMEMANAGEMENT:
         for i in range(len(self.objs)):
             self.objs[i].move()
             if self.player.player_rect.colliderect(self.objs[i].obj_rect): #충돌 시 감지
+                self.save_score(self.score) # 점수를 0으로 되돌리기 전에 기록
                 self.player.game_over()
                 for j in range(len(self.objs)):
                     self.objs[j].game_over()
-                    self.score = 0
+                self.score = 0
                 return True
             if self.player.CASTING_MAGIC:
                 if self.objs[i].obj_num == 2:
@@ -428,12 +433,12 @@ def main():
 
                             id_click = False
                             pass_click = False
-                            success = True
-                            if loginscreen:
-                                success = gm.login(inputid, inputpass)
-                            if signup:
-                                success = gm.signup(inputid, inputpass)
-                            print(success)
+                            if loginscreen and gm.login(inputid, inputpass):
+                                login, loginscreen, start_main = True, False, True
+                                inputid, inputpass = '', ''
+                            elif signup and gm.signup(inputid, inputpass):
+                                signup, loginscreen = False, True # 가입 후 바로 로그인 화면으로
+                                inputpass = ''
                         elif event.key == pygame.K_BACKSPACE:
                             inputpass = inputpass[:-1]
                         else:
@@ -497,9 +502,10 @@ def main():
                 if not pressed_button:
                     if event.type == pygame.MOUSEBUTTONDOWN:
                         pressed_button = True
-                        success = True
-                        success = gm.signup(inputid, inputpass)
-                        print(success)
+                        if gm.signup(inputid, inputpass):
+                            signup, loginscreen = False, True # 가입 후 바로 로그인 화면으로
+                            id_click, pass_click = False, False
+                            inputpass = ''
                 create_rect = CREATEBUTTON[1].get_rect(centerx=WINDOW_X // 2, centery=WINDOW_Y - 80)
                 GAME_SCREEN.blit(CREATEBUTTON[1], create_rect)
 
@@ -572,8 +578,12 @@ def main():
             if login_rect.collidepoint(mousePos):
                 if not pressed_button:
                     if event.type == pygame.MOUSEBUTTONDOWN:
-                        gm.login(inputid, inputpass)
                         pressed_button = True
+                        # 예전에는 결과를 버려서 로그인해도 login 상태가 바뀌지 않았다
+                        if gm.login(inputid, inputpass):
+                            login, loginscreen, start_main = True, False, True
+                            id_click, pass_click = False, False
+                            inputid, inputpass = '', ''
                 login_rect = LOGINBUTTON[1].get_rect(centerx=WINDOW_X // 2, centery=WINDOW_Y - 80)
                 GAME_SCREEN.blit(LOGINBUTTON[1], login_rect)
 
@@ -655,6 +665,7 @@ def main():
                     if not pressed_button:
                         if event.type == pygame.MOUSEBUTTONDOWN:
                             login = False
+                            gm.logout()
                             pressed_button = True
                     logout_rect = LOGOUTBUTTON[1].get_rect(centerx=150, centery=WINDOW_Y - 80)
                     GAME_SCREEN.blit(LOGOUTBUTTON[1], logout_rect)
